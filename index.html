@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>1577 Match Simulator</title>
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+*{box-sizing:border-box}html{color-scheme:dark}body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:20px;background:#16120e;color:#f2e8d6;font:17px/1.45 system-ui,'Segoe UI',sans-serif}
+form{width:min(380px,100%);display:grid;gap:14px}h1{margin:0;font:700 40px/1.05 'Arial Narrow',system-ui,sans-serif}h1 b{color:#e0ac4a}
+input,button{width:100%;min-height:52px;border-radius:10px;font:inherit}input{padding:0 14px;border:1px solid #6b5947;background:#211b16;color:inherit;font-size:20px}button{border:0;background:#e0ac4a;color:#1a1209;font-weight:700;font-size:19px;cursor:pointer}button:disabled{opacity:.6}
+:focus-visible{outline:3px solid #f3c873;outline-offset:2px}#msg{min-height:25px;margin:0;color:#c0b199}#msg.bad{color:#ff8268}
+</style>
+</head>
+<body>
+<form id="f"><h1><b>1577</b> Match Simulator</h1><label for="p">Password</label><input id="p" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required><button id="b">Open</button><p id="msg" role="status"></p></form>
+<script type="module">
+const $ = i => document.getElementById(i), say = (t, bad) => { $('msg').textContent = t; $('msg').className = bad ? 'bad' : ''; }, bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+/* the key stays on this device, so the password is typed once */
+const db = (mode, fn) => new Promise((ok, no) => { const r = indexedDB.open('sim-lock', 1); r.onupgradeneeded = () => r.result.createObjectStore('k'); r.onerror = () => no(r.error); r.onsuccess = () => { const t = r.result.transaction('k', mode), q = fn(t.objectStore('k')); t.oncomplete = () => { r.result.close(); ok(q.result); }; t.onerror = () => no(t.error); }; });
+const TYPE = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8', json: 'application/json', jpg: 'image/jpeg', png: 'image/png', glb: 'model/gltf-binary', txt: 'text/plain; charset=utf-8' };
+let info, pack;
+async function start() {
+  if (!navigator.serviceWorker || !window.caches || !crypto.subtle) throw Error('This browser window cannot run the simulator. Try a normal, not private, window.');
+  await navigator.serviceWorker.register('sw.js'); await navigator.serviceWorker.ready;
+  info = await (await fetch('info.json', { cache: 'no-store' })).json();
+}
+const ready = start(); ready.catch(() => { });
+async function open(key) {
+  const name = 'sim-' + info.version; say('Loading the game');
+  if (!pack) { const r = await fetch('site.bin?' + info.version); if (!r.ok) throw Error('The game did not download. Try again.'); pack = await r.arrayBuffer(); }
+  let zip; try { zip = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes(info.iv) }, key, pack); } catch { return false; }
+  const all = await new Response(new Blob([zip]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(), n = new DataView(all).getUint32(0, true), list = JSON.parse(new TextDecoder().decode(new Uint8Array(all, 4, n))); let at = 4 + n;
+  await caches.delete(name); const done = await caches.open(name);
+  for (const [f, size] of list) { if (f !== 'index.html') await done.put(new URL('play/' + f, location), new Response(all.slice(at, at + size), { headers: { 'content-type': TYPE[f.split('.').pop()] || 'application/octet-stream' } })); else info.at = [at, size]; at += size; }
+  await done.put(new URL('play/index.html', location), new Response(all.slice(info.at[0], info.at[0] + info.at[1]), { headers: { 'content-type': TYPE.html } })); /* last: its presence means all files are there */
+  for (const k of await caches.keys()) if (/^sim-/.test(k) && k !== name) await caches.delete(k);
+  return true;
+}
+const go = () => location.replace('play/');
+$('f').onsubmit = async e => {
+  e.preventDefault(); $('b').disabled = true; say('Checking');
+  try {
+    await ready; const p = $('p').value.toLowerCase().replace(/[^a-z0-9]/g, ''), key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: bytes(info.salt), iterations: info.iter }, await crypto.subtle.importKey('raw', new TextEncoder().encode(p), 'PBKDF2', false, ['deriveKey']), { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+    if (await open(key)) { await db('readwrite', s => s.put(key, 'key')).catch(() => { }); go(); } else say('Wrong password.', true);
+  } catch (x) { say(x.message || 'Could not open the simulator.', true); }
+  $('b').disabled = false;
+};
+try { await ready; const c = await caches.has('sim-' + info.version) && await (await caches.open('sim-' + info.version)).match(new URL('play/index.html', location)), key = await db('readonly', s => s.get('key')).catch(() => null); if (key && (c || await open(key))) go(); else say(''); } catch (x) { say(x.message, true); }
+</script>
+</body>
+</html>
